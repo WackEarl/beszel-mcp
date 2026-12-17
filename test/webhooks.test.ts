@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { call, startHarness, type Harness } from "./harness.js";
 import { EMAIL, USER_ID } from "./fake-beszel.js";
+import { ToolError } from "../src/errors.js";
+import { ALLOWED_WEBHOOK_SCHEMES, validateWebhookUrl } from "../src/webhooks.js";
 
 let h: Harness;
 
@@ -174,11 +176,12 @@ describe("webhook_set", () => {
   });
 
   // Allowlist: the part before "://", lower-cased, must be a Shoutrrr service
-  // (or generic+http(s) / notifiarr+http(s)). Mirrors Shoutrrr v0.26.0.
+  // (or generic+http(s) / notifiarr+http(s)). Mirrors the Shoutrrr services of
+  // Beszel v0.23 to v0.26, minus logger (Beszel never sets a Shoutrrr logger).
   describe("scheme allowlist", () => {
     const SERVICES = [
       "bark", "discord", "generic", "gotify", "googlechat", "hangouts", "homeassistant",
-      "ifttt", "join", "lark", "logger", "matrix", "mattermost", "mqtt", "mqtts",
+      "ifttt", "join", "lark", "matrix", "mattermost", "mqtt", "mqtts",
       "notifiarr", "ntfy", "opsgenie", "pagerduty", "pushbullet", "pushover",
       "rocketchat", "signal", "signalgrid", "slack", "smtp", "teams", "telegram",
       "twilio", "wecom", "xmpp", "xmpps", "zulip",
@@ -207,6 +210,83 @@ describe("webhook_set", () => {
       expect(stored().settings.webhooks).toEqual([url]);
     });
 
+    // Only the first "://" decides; a later one (a URL inside the query) must not matter.
+    it("judges the scheme by the first :// only", async () => {
+      const accepted = "generic+https://h/p?u=https://x";
+      const ok = await call(h, "webhook_set", { mode: "add", urls: [accepted], dry_run: true });
+      expect(ok.isError, ok.text).toBe(false);
+      expect(ok.json).toMatchObject({ dry_run: true, would_change: true, added: 1 });
+
+      const rejected = "SECRETSCHEME://h/p?u=ntfy://x";
+      const bad = await call(h, "webhook_set", { mode: "add", urls: [rejected], dry_run: true });
+      expect(bad.isError).toBe(true);
+      expect(bad.text).toContain("not one Beszel can send to");
+      expect(h.fake.writes()).toHaveLength(0);
+    });
+
+    it("refuses logger, which Beszel never wires to a Shoutrrr logger", async () => {
+      const r = await call(h, "webhook_set", {
+        mode: "add",
+        urls: ["logger://SECRETTOKEN2"],
+        dry_run: true,
+      });
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain("not one Beszel can send to");
+      expect(r.text).not.toContain("SECRETTOKEN2");
+    });
+
+    it("exposes exactly 32 services plus the four custom forms", () => {
+      expect(ALLOWED_WEBHOOK_SCHEMES).toHaveLength(32 + 4);
+      expect(ALLOWED_WEBHOOK_SCHEMES).not.toContain("logger");
+    });
+
+    describe("validateWebhookUrl (direct)", () => {
+      const CASES = [
+        "SECRETSCHEME://hooks.example.invalid/SECRETTOKEN2",
+        "file:///etc/SECRETTOKEN2",
+        "generic+x://hooks.example.invalid/SECRETTOKEN2",
+        "logger://hooks.example.invalid/SECRETTOKEN2",
+        "https://hooks.example.invalid/SECRETTOKEN2",
+        "ntfy://hooks.example.invalid/with space SECRETTOKEN2",
+        "SECRETTOKEN2",
+        "mailto:SECRETTOKEN2@example.invalid",
+      ];
+
+      it.each(CASES)("throws a ToolError for %s that names neither URL nor scheme", (url) => {
+        let error: unknown;
+        try {
+          validateWebhookUrl(url);
+        } catch (e) {
+          error = e;
+        }
+        expect(error).toBeInstanceOf(ToolError);
+        const message = (error as Error).message.toLowerCase();
+        for (const leak of [
+          "secrettoken2",
+          "secretscheme",
+          "hooks.example.invalid",
+          "/etc/",
+          "generic+x",
+          "file:",
+          "mailto",
+        ]) {
+          expect(message).not.toContain(leak);
+        }
+        expect(message).not.toContain(url.toLowerCase());
+      });
+
+      it("accepts allowed URLs without throwing", () => {
+        expect(() => validateWebhookUrl("ntfy://host/topic")).not.toThrow();
+        expect(() => validateWebhookUrl("generic+https://h/p?u=https://x")).not.toThrow();
+      });
+
+      it("rejects an unknown generic suffix", () => {
+        expect(() => validateWebhookUrl("generic+x://h/p")).toThrow(
+          /not one Beszel can send to/,
+        );
+      });
+    });
+
     it.each([
       "file:///etc/passwd",
       "FILE:///etc/passwd",
@@ -218,6 +298,8 @@ describe("webhook_set", () => {
       "ws://hooks.example.invalid/SECRETTOKEN2",
       "SECRETSCHEME://hooks.example.invalid/SECRETTOKEN2",
       "generic+ftp://hooks.example.invalid/SECRETTOKEN2",
+      "generic+x://hooks.example.invalid/SECRETTOKEN2",
+      "logger://hooks.example.invalid/SECRETTOKEN2",
       "generic+file:///etc/SECRETTOKEN2",
       "generic+ntfy://hooks.example.invalid/SECRETTOKEN2",
       "generic+://hooks.example.invalid/SECRETTOKEN2",
