@@ -44,10 +44,12 @@ export function label(url: string, index: number): WebhookLabel {
 }
 
 /**
- * Schemes Beszel can send to. Beszel hands the URL to Shoutrrr
- * (nicholas-fedor/shoutrrr v0.26.0, pkg/router/servicemap.go), which picks the
- * service by the part of the scheme before the first "+". Those are the keys of
- * its service map.
+ * Schemes Beszel can send to: the Shoutrrr services of Beszel v0.21.2 and current
+ * main (Shoutrrr v0.23 to v0.26; the service map is identical in all of them).
+ * Beszel hands the URL to Shoutrrr (nicholas-fedor/shoutrrr,
+ * pkg/router/servicemap.go), which picks the service by the part of the scheme
+ * before the first "+". Those are the keys of its service map, except `logger`:
+ * Beszel never calls shoutrrr.SetLogger, so a `logger://` URL writes into the void.
  */
 const SERVICE_SCHEMES: readonly string[] = [
   "bark",
@@ -60,7 +62,6 @@ const SERVICE_SCHEMES: readonly string[] = [
   "ifttt",
   "join",
   "lark",
-  "logger",
   "matrix",
   "mattermost",
   "mqtt",
