@@ -26,6 +26,64 @@ export function label(url, index) {
     return { index, scheme: schemeOf(url), fingerprint: fingerprint(url) };
 }
 /**
+ * Schemes Beszel can send to. Beszel hands the URL to Shoutrrr
+ * (nicholas-fedor/shoutrrr v0.26.0, pkg/router/servicemap.go), which picks the
+ * service by the part of the scheme before the first "+". Those are the keys of
+ * its service map.
+ */
+const SERVICE_SCHEMES = [
+    "bark",
+    "discord",
+    "generic",
+    "gotify",
+    "googlechat",
+    "hangouts",
+    "homeassistant",
+    "ifttt",
+    "join",
+    "lark",
+    "logger",
+    "matrix",
+    "mattermost",
+    "mqtt",
+    "mqtts",
+    "notifiarr",
+    "ntfy",
+    "opsgenie",
+    "pagerduty",
+    "pushbullet",
+    "pushover",
+    "rocketchat",
+    "signal",
+    "signalgrid",
+    "slack",
+    "smtp",
+    "teams",
+    "telegram",
+    "twilio",
+    "wecom",
+    "xmpp",
+    "xmpps",
+    "zulip",
+];
+/**
+ * Only `generic` and `notifiarr` accept a `+` suffix ("custom URLs": the part
+ * after the plus is the real URL scheme of the endpoint). Every other
+ * `service+x` makes Shoutrrr fail, so it is refused here. `http` is allowed:
+ * Beszel sends it as is (to public hosts for non-admin users, to any host for
+ * admins), so the endpoint then gets the alert text without TLS.
+ */
+const CUSTOM_URL_SERVICES = ["generic", "notifiarr"];
+const CUSTOM_URL_SUFFIXES = ["http", "https"];
+export const ALLOWED_WEBHOOK_SCHEMES = [
+    ...SERVICE_SCHEMES,
+    ...CUSTOM_URL_SERVICES.flatMap((service) => CUSTOM_URL_SUFFIXES.map((suffix) => `${service}+${suffix}`)),
+].sort();
+/** `scheme` is the part before `://`, compared case-insensitively. */
+export function isAllowedWebhookScheme(scheme) {
+    return ALLOWED_WEBHOOK_SCHEMES.includes(scheme.toLowerCase());
+}
+/**
  * Check that a string can be a Shoutrrr URL. The error never includes the URL.
  */
 export function validateWebhookUrl(url) {
@@ -49,6 +107,11 @@ export function validateWebhookUrl(url) {
     }
     if (!url.includes("://")) {
         throw new ToolError("A webhook URL must look like scheme://..., for example ntfy://host/topic.");
+    }
+    // Judge only the part before "://"; the error does not repeat any of the value.
+    if (!isAllowedWebhookScheme(url.slice(0, url.indexOf("://")))) {
+        throw new ToolError("This URL scheme is not one Beszel can send to. Allowed schemes: " +
+            `${ALLOWED_WEBHOOK_SCHEMES.join(", ")}.`);
     }
 }
 /** Read the `webhooks` list out of a stored settings object. */

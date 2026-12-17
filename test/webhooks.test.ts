@@ -162,12 +162,106 @@ describe("webhook_set", () => {
     ["not a url SECRETTOKEN2", "spaces"],
     ["SECRETTOKEN2", "Shoutrrr URL"],
     ["mailto:SECRETTOKEN2@example.invalid", "scheme://"],
+    ["javascript:alert('SECRETTOKEN2')", "scheme://"],
+    ["://hooks.example.invalid/SECRETTOKEN2", "Shoutrrr URL"],
+    ["+https://hooks.example.invalid/SECRETTOKEN2", "Shoutrrr URL"],
   ])("rejects %s without echoing it", async (url, message) => {
     const r = await call(h, "webhook_set", { mode: "add", urls: [url] });
     expect(r.isError).toBe(true);
     expect(r.text).toContain(message);
     expect(r.text).not.toContain("SECRETTOKEN2");
     expect(h.fake.requests).toHaveLength(0);
+  });
+
+  // Allowlist: the part before "://", lower-cased, must be a Shoutrrr service
+  // (or generic+http(s) / notifiarr+http(s)). Mirrors Shoutrrr v0.26.0.
+  describe("scheme allowlist", () => {
+    const SERVICES = [
+      "bark", "discord", "generic", "gotify", "googlechat", "hangouts", "homeassistant",
+      "ifttt", "join", "lark", "logger", "matrix", "mattermost", "mqtt", "mqtts",
+      "notifiarr", "ntfy", "opsgenie", "pagerduty", "pushbullet", "pushover",
+      "rocketchat", "signal", "signalgrid", "slack", "smtp", "teams", "telegram",
+      "twilio", "wecom", "xmpp", "xmpps", "zulip",
+    ];
+    const CUSTOM = ["generic+https", "generic+http", "notifiarr+https", "notifiarr+http"];
+
+    it.each([...SERVICES, ...CUSTOM, "NTFY", "Generic+HTTPS"])(
+      "accepts %s://",
+      async (scheme) => {
+        const url = `${scheme}://hooks.example.invalid/SECRETTOKEN2`;
+        const r = await call(h, "webhook_set", { mode: "add", urls: [url], dry_run: true });
+        expect(r.isError, r.text).toBe(false);
+        expect(r.json).toMatchObject({ dry_run: true, would_change: true, added: 1 });
+        expect(r.text).not.toContain("SECRETTOKEN2");
+        expect(h.fake.writes()).toHaveLength(0);
+      },
+    );
+
+    it("writes an allowed generic+http URL for real", async () => {
+      const url = "generic+http://hooks.example.invalid/SECRETTOKEN2";
+      const r = await call(h, "webhook_set", { mode: "add", urls: [url] });
+      expect(r.json).toMatchObject({
+        changed: true,
+        webhooks: [{ scheme: "generic+http", fingerprint: fp(url) }],
+      });
+      expect(stored().settings.webhooks).toEqual([url]);
+    });
+
+    it.each([
+      "file:///etc/passwd",
+      "FILE:///etc/passwd",
+      "file://hooks.example.invalid/SECRETTOKEN2",
+      "javascript://hooks.example.invalid/%0aSECRETTOKEN2",
+      "data://text/plain;base64,SECRETTOKEN2",
+      "ftp://user:SECRETTOKEN2@hooks.example.invalid/x",
+      "ssh://user:SECRETTOKEN2@hooks.example.invalid/x",
+      "ws://hooks.example.invalid/SECRETTOKEN2",
+      "SECRETSCHEME://hooks.example.invalid/SECRETTOKEN2",
+      "generic+ftp://hooks.example.invalid/SECRETTOKEN2",
+      "generic+file:///etc/SECRETTOKEN2",
+      "generic+ntfy://hooks.example.invalid/SECRETTOKEN2",
+      "generic+://hooks.example.invalid/SECRETTOKEN2",
+      "generic++https://hooks.example.invalid/SECRETTOKEN2",
+      "generic+https+x://hooks.example.invalid/SECRETTOKEN2",
+      "ntfy+https://hooks.example.invalid/SECRETTOKEN2",
+      "discord+http://hooks.example.invalid/SECRETTOKEN2",
+      "notifiarr+ftp://hooks.example.invalid/SECRETTOKEN2",
+      "ntfy.example://hooks.example.invalid/SECRETTOKEN2",
+    ])("rejects %s by scheme, in every mode that validates, even as dry run", async (url) => {
+      for (const mode of ["add", "replace"]) {
+        for (const dry_run of [false, true]) {
+          const r = await call(h, "webhook_set", { mode, urls: [NTFY, url], dry_run });
+          expect(r.isError, `${mode} dry_run=${String(dry_run)}`).toBe(true);
+          expect(r.text).toContain("not one Beszel can send to");
+          expect(r.text).toContain("generic+https");
+          const lower = r.text.toLowerCase();
+          for (const leak of ["secrettoken2", "secretscheme", "hooks.example.invalid", "/etc/passwd", "secretpass1"]) {
+            expect(lower).not.toContain(leak);
+          }
+          // Nothing was sent, not even to read the stored list.
+          expect(h.fake.requests).toHaveLength(0);
+        }
+      }
+    });
+
+    it("still refuses plain http(s) with its own message", async () => {
+      const r = await call(h, "webhook_set", {
+        mode: "add",
+        urls: ["HTTPS://hooks.example.invalid/SECRETTOKEN2"],
+        dry_run: true,
+      });
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain("Plain http(s)");
+    });
+
+    it("can still remove a stored entry that has a scheme outside the allowlist", async () => {
+      const legacy = "file:///etc/SECRETTOKEN2";
+      stored().settings.webhooks = [legacy, NTFY];
+      const r = await call(h, "webhook_set", { mode: "remove", urls: [legacy] });
+      expect(r.isError, r.text).toBe(false);
+      expect(stored().settings.webhooks).toEqual([NTFY]);
+      expect(r.text).not.toContain("SECRETTOKEN2");
+    });
   });
 
   it("scrubs webhook URLs from errors, even if Beszel echoes them", async () => {
