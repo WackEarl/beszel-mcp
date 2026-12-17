@@ -1,21 +1,91 @@
-# Beszel MCP Server
+# Beszel MCP Server (fork with write tools)
 
-A [Model Context Protocol](https://modelcontextprotocol.io) server for the [Beszel](https://github.com/henrygd/beszel) system/container monitoring tool. Run it with `npx` — no git clone required.
+A [Model Context Protocol](https://modelcontextprotocol.io) server for the [Beszel](https://github.com/henrygd/beszel) system/container monitoring tool.
+
+> **This is a fork of [weeebdev/beszel-mcp](https://github.com/weeebdev/beszel-mcp)** (MIT). The six read tools are unchanged. The fork adds four **write tools** to manage Beszel alerts and notification webhooks, which no other Beszel MCP server offers. It is not published to npm; run it from this Git repository (see [Installation](#installation)).
 
 Built on the same PocketBase API used by the [Beszel Raycast extension](https://github.com/raycast/extensions/tree/master/extensions/beszel-extension) and inspired by [Red5d/beszel-mcp](https://github.com/Red5d/beszel-mcp).
 
 ## Tools
 
-| Tool | Description |
-|------|-------------|
-| `list_systems` | List monitored systems with status and metadata |
-| `list_containers` | List monitored containers |
-| `list_alerts` | List configured alerts |
-| `list_alert_history` | List triggered alert history |
-| `query_system_stats` | Query CPU, memory, disk, and network stats for a system |
-| `query_container_stats` | Query CPU, memory, and network stats for a container |
+| Tool | Kind | Description |
+|------|------|-------------|
+| `list_systems` | read | List monitored systems with status and metadata |
+| `list_containers` | read | List monitored containers |
+| `list_alerts` | read | List configured alerts |
+| `list_alert_history` | read | List triggered alert history |
+| `query_system_stats` | read | Query CPU, memory, disk, and network stats for a system |
+| `query_container_stats` | read | Query CPU, memory, and network stats for a container |
+| `alert_create` | **write** | Create one alert (type, threshold, duration) on one system |
+| `alert_update` | **write** | Change the threshold and/or duration of an existing alert |
+| `alert_delete` | **write, destructive** | Delete one alert |
+| `webhook_set` | **write, destructive** | Replace, extend or shrink the notification webhooks of the user |
 
 All list tools support PocketBase `filter`, `sort`, and pagination.
+
+The write tools are annotated `readOnlyHint: false` (and `destructiveHint: true` for `alert_delete` and `webhook_set`), so a gateway such as MCPortal can lock them behind an approval.
+
+### Write tools
+
+All write tools act only on the **logged-in user's own** alerts and settings. The user id is taken from the login, never from tool arguments, and Beszel's PocketBase rules enforce the same thing on the server. Every write tool accepts `dry_run: true` to validate and resolve everything and report what *would* happen without changing anything.
+
+#### `alert_create`
+
+| Argument | Description |
+|----------|-------------|
+| `system` | System id (15 characters) or exact name. A name matching several systems is rejected with the candidate ids, never guessed. |
+| `name` | Alert type, one of the values below. |
+| `value` | Threshold (required for types that have one, rejected for the others). |
+| `min` | Minutes the condition must hold (1-60, default 10 like the Beszel UI). |
+| `dry_run` | Optional. |
+
+An alert of the same user, system and type that already exists is **not** overwritten: the tool fails and points to `alert_update` (Beszel has a unique index on user + system + type; the tool checks first and also handles a concurrent duplicate).
+
+| `name` | Fires when | `value` | `min` |
+|--------|-----------|---------|-------|
+| `Status` | system goes down | none | minutes down |
+| `CPU`, `CPUIOWait`, `CPUSteal`, `Memory`, `Disk`, `GPU` | usage above value | percent, > 0 and <= 100 | minutes |
+| `Battery` | charge **below** value | percent, > 0 and <= 100 | minutes |
+| `Bandwidth` | up + down above value | MB/s, > 0 and <= 5120 | minutes |
+| `Temperature` | any sensor above value | degrees C, > 0 and <= 200 | minutes |
+| `LoadAvg1`, `LoadAvg5`, `LoadAvg15` | load average above value | 0.1 to 1000 | minutes |
+| `ContainerHealth` | a container is unhealthy | none | minutes |
+| `SystemdFailed` | a systemd service failed | none | none |
+| `NetworkMonitorLoss` | monitor packet loss above value | percent, 0 to 99.9 | none |
+| `NetworkMonitorCert` | HTTPS certificate expires within value | whole days, 1 to 365 | none |
+
+(Types, units and ranges follow Beszel's `alerts` collection and `internal/alerts/` code; see the comments in `src/alert-types.ts`.)
+
+#### `alert_update`
+
+Identify the alert by `id` (from `list_alerts`) **or** by `system` + `name`. Pass `value` and/or `min`; only fields that actually change are sent. System and type cannot be changed (delete and create instead).
+
+#### `alert_delete`
+
+Identify the alert by `id` **or** by `system` + `name`. The result names what was deleted (type, system, threshold). Use `dry_run: true` first to see it.
+
+#### `webhook_set`
+
+Beszel stores the notification targets of a user in the `user_settings` collection (`settings.webhooks`, a list of [Shoutrrr](https://github.com/nicholas-fedor/shoutrrr) URLs). The tool only touches that list and keeps every other setting.
+
+| Argument | Description |
+|----------|-------------|
+| `mode` | `replace` (set the list, `[]` clears it), `add` (append, no duplicates) or `remove` |
+| `urls` | URLs for `replace`/`add`; for `remove` each entry is a full stored URL or the 6 digit fingerprint shown in earlier results |
+| `dry_run` | Optional. |
+
+Shoutrrr URLs look like `ntfy://host/topic` or `generic+https://host/path`. Plain `http(s)://` URLs are rejected because Beszel cannot send to them.
+
+**Secrets:** webhook URLs usually contain tokens. Results and error messages never contain a URL, only its scheme and a fingerprint (first 6 hex digits of its SHA-256). The same goes for the account password and session token in error messages.
+
+**Delivery limit:** Beszel lets only users with the `admin` role send to internal (LAN) addresses and to services without custom connection support (`internal/alerts/notification_client.go`). For `user` and `readonly` accounts a webhook to a LAN host is saved but fails at delivery time.
+
+### Safety behaviour
+
+- **Fail closed:** write tools need `BESZEL_EMAIL` and `BESZEL_PASSWORD`; without them they return an error before any request.
+- **Strict input:** alert types are an enum; threshold and duration are range-checked per type before any network call; fields a type ignores are rejected instead of silently dropped.
+- **No raw dumps:** Beszel/PocketBase errors (400, 401, 403, 404, 429, ...) are turned into short messages; response bodies are not passed through.
+- **Only own records:** nothing in the tools tries to reach another user's alerts or settings.
 
 ## Configuration
 
@@ -24,29 +94,33 @@ Set these environment variables:
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `BESZEL_URL` | Yes | Beszel/PocketBase URL (e.g. `http://localhost:8090`) |
-| `BESZEL_EMAIL` | No | Admin email for authentication |
-| `BESZEL_PASSWORD` | No | Admin password for authentication |
+| `BESZEL_EMAIL` | For write tools (and for reads when the instance is not public) | Beszel user email |
+| `BESZEL_PASSWORD` | For write tools (and for reads when the instance is not public) | Beszel user password |
+
+### Required Beszel role
+
+The write tools use Beszel's own collection rules, which (checked against Beszel `main`, 2026-12-16) let **every authenticated role, including `readonly`**, create, update and delete their own alerts on systems they can access, and change their own `user_settings`. A dedicated `readonly` account is therefore enough. Alerts are **per user**: they notify the webhooks and e-mail address of the account that created them, and are invisible to other accounts. The account must be assigned to the systems it should alert on (or Beszel must run with `SHARE_ALL_SYSTEMS=true`).
 
 ## Installation
 
-No git clone required. The server runs from the published npm package:
+The server is not on npm. It runs straight from this repository:
 
 ```bash
-npx -y beszel-mcp
+npx -y github:WackEarl/beszel-mcp
+# pin a commit or tag for reproducible setups:
+npx -y github:WackEarl/beszel-mcp#<sha-or-tag>
 ```
 
-## Usage
+The compiled `dist/` is committed, so no build step runs on install (CI checks that it is up to date). The start command npx runs is `node dist/index.js`, over stdio.
 
-### Cursor / Claude Desktop
-
-Add to your MCP config. Use the **npm package name** `beszel-mcp` — not a local path:
+### Cursor / Claude Desktop / MCP gateways
 
 ```json
 {
   "mcpServers": {
     "beszel": {
       "command": "npx",
-      "args": ["-y", "beszel-mcp"],
+      "args": ["-y", "github:WackEarl/beszel-mcp#<sha-or-tag>"],
       "env": {
         "BESZEL_URL": "http://localhost:8090",
         "BESZEL_EMAIL": "your-email@example.com",
@@ -61,16 +135,14 @@ Add to your MCP config. Use the **npm package name** `beszel-mcp` — not a loca
 
 ```bash
 npm install
-npm run build
-npm start
+npm run build        # compiles src/ to dist/ -- commit the result
+npm run typecheck
+npm test             # builds, then runs vitest against a fake Beszel server
+npm run dev          # run from source with tsx
+npm run inspect      # MCP Inspector
 ```
 
-Or run without building:
-
-```bash
-npm install
-npm run dev
-```
+The tests start an in-process fake of Beszel's PocketBase API (`test/fake-beszel.ts`) that mimics the relevant collection rules, so no real Beszel is needed and none is ever written to.
 
 ### MCP Inspector
 
@@ -89,4 +161,4 @@ created >= '2024-01-01' && created <= '2024-12-31'
 
 ## License
 
-MIT
+MIT. Original work (c) beszel-mcp contributors ([weeebdev/beszel-mcp](https://github.com/weeebdev/beszel-mcp)); write tools (c) WackEarl. See `LICENSE`.
