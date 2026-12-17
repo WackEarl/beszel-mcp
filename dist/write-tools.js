@@ -147,7 +147,7 @@ export function registerWriteTools(server) {
             'mode "replace" sets the list to urls (an empty list clears it), "add" appends urls, ' +
             '"remove" deletes entries; each entry to remove is either the full URL or the 6 digit fingerprint from an earlier result. ' +
             "Webhook URLs usually contain secrets: results and errors only show the scheme and a fingerprint, never the URL. " +
-            "Only schemes of the Shoutrrr services in Beszel v0.23 to v0.26 are accepted (for example ntfy, discord, slack, " +
+            "Only schemes of the Shoutrrr services of Beszel v0.21.2 and current main (Shoutrrr v0.23 to v0.26) are accepted (for example ntfy, discord, slack, " +
             "telegram, generic, generic+https, generic+http); other schemes such as file: or ftp: are refused, and so are " +
             "plain http(s) URLs. " +
             "Beszel only lets admin users send to internal (LAN) addresses and to some services; " +
